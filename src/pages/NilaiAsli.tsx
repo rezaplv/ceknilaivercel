@@ -83,6 +83,18 @@ export default function NilaiAsli() {
     if (kelas && mapel) loadScores(kelas, mapel);
   }, [kelas, mapel, loadScores]);
 
+  const showTable = kelas && mapel;
+
+  const students = useMemo(() => {
+    const map = new Map<string, string>();
+    allScores.forEach((s: any) => {
+      const profile = s.profiles || {};
+      map.set(s.student_id, profile.nama_lengkap || s.student_id);
+    });
+    return Array.from(map, ([id, nama]) => ({ id, nama }))
+      .sort((a, b) => a.nama.localeCompare(b.nama));
+  }, [allScores]);
+
   const defaultKkm = useMemo(() => detectDefaultKkm(allScores), [allScores]);
   useEffect(() => {
     setRemidiThreshold(String(defaultKkm));
@@ -109,18 +121,6 @@ export default function NilaiAsli() {
     if (remidiJenis === "BOTH" || remidiJenis === "SAS") remedialData.sas.forEach((s) => ids.add(s.userId));
     return ids.size;
   }, [remedialData, remidiJenis]);
-
-  const showTable = kelas && mapel;
-
-  const students = useMemo(() => {
-    const map = new Map<string, string>();
-    allScores.forEach((s: any) => {
-      const profile = s.profiles || {};
-      map.set(s.student_id, profile.nama_lengkap || s.student_id);
-    });
-    return Array.from(map, ([id, nama]) => ({ id, nama }))
-      .sort((a, b) => a.nama.localeCompare(b.nama));
-  }, [allScores]);
 
   const formatifNames = useMemo(
     () => [...new Set(allScores.filter((s: any) => s.jenis === "FORMATIF").map((s: any) => s.nama_penilaian))],
