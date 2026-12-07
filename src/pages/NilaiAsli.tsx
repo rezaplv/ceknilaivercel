@@ -5,11 +5,18 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useAppSettings } from "@/contexts/AppSettingsContext";
 import { fetchScores, fetchKelasList, fetchMapelList } from "@/lib/api";
 import { supabase } from "@/integrations/supabase/client";
-import { FileSpreadsheet, FileText, FileDown, Search, X } from "lucide-react";
+import { FileSpreadsheet, FileText, FileDown, Search, X, MessageSquare, Check, SlidersHorizontal } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
 import { exportNilaiAsliToExcel, exportNilaiAsliToPDF, exportNilaiAsliToWord, type ExportNilaiAsliData } from "@/lib/exportNilaiAsli";
+import {
+  buildRemedialWhatsAppText,
+  computeRemedialLists,
+  copyTextToClipboard,
+  detectDefaultKkm,
+  type RemedialJenisFilter,
+} from "@/lib/remedialWa";
 
 import { VIEW_OPTIONS_WITH_LABELS, getJenisLabel, getJenisPrefix } from "@/lib/jenisLabels";
 
@@ -30,6 +37,10 @@ export default function NilaiAsli() {
   const [mapel, setMapel] = useState("");
   const [view, setView] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [remidiModalOpen, setRemidiModalOpen] = useState(false);
+  const [remidiThreshold, setRemidiThreshold] = useState("75");
+  const [remidiJenis, setRemidiJenis] = useState<RemedialJenisFilter>("BOTH");
+  const [copiedRemidiWa, setCopiedRemidiWa] = useState(false);
   const [allScores, setAllScores] = useState<any[]>([]);
   const [kelasList, setKelasList] = useState<{ id: string; nama: string }[]>([]);
   const [mapelList, setMapelList] = useState<{ id: string; nama: string }[]>([]);
@@ -71,6 +82,33 @@ export default function NilaiAsli() {
   useEffect(() => {
     if (kelas && mapel) loadScores(kelas, mapel);
   }, [kelas, mapel, loadScores]);
+
+  const defaultKkm = useMemo(() => detectDefaultKkm(allScores), [allScores]);
+  useEffect(() => {
+    setRemidiThreshold(String(defaultKkm));
+  }, [defaultKkm, kelas, mapel]);
+
+  const hasStsOrSas = useMemo(
+    () => allScores.some((s: any) => s.jenis === "STS" || s.jenis === "SAS"),
+    [allScores]
+  );
+
+  const parsedThreshold = useMemo(() => {
+    const n = parseFloat(remidiThreshold.replace(",", "."));
+    return isNaN(n) ? defaultKkm : Math.max(0, Math.min(100, n));
+  }, [remidiThreshold, defaultKkm]);
+
+  const remedialData = useMemo(
+    () => computeRemedialLists({ students, allScores, threshold: parsedThreshold }),
+    [students, allScores, parsedThreshold]
+  );
+
+  const remedialTotalCount = useMemo(() => {
+    const ids = new Set<string>();
+    if (remidiJenis === "BOTH" || remidiJenis === "STS") remedialData.sts.forEach((s) => ids.add(s.userId));
+    if (remidiJenis === "BOTH" || remidiJenis === "SAS") remedialData.sas.forEach((s) => ids.add(s.userId));
+    return ids.size;
+  }, [remedialData, remidiJenis]);
 
   const showTable = kelas && mapel;
 
@@ -231,6 +269,49 @@ export default function NilaiAsli() {
     }
   };
 
+  const handleOpenRemidiModal = () => {
+    if (view === "STS") setRemidiJenis("STS");
+    else if (view === "SAS") setRemidiJenis("SAS");
+    else setRemidiJenis("BOTH");
+    setRemidiModalOpen(true);
+  };
+
+  const remedialWaPreview = buildRemedialWhatsAppText({
+    kelas,
+    mapel,
+    guru: user.nama_lengkap || user.username || "-",
+    semester,
+    tahunAjaran,
+    jenisFilter: remidiJenis,
+    stsList: remedialData.sts,
+    sasList: remedialData.sas,
+  });
+
+  const handleCopyRemedialWa = async () => {
+    if (remedialTotalCount === 0) {
+      toast({
+        title: "Tidak ada siswa remidi",
+        description: `Tidak ada siswa dengan nilai di bawah ${parsedThreshold} pada filter yang dipilih.`,
+      });
+      return;
+    }
+    try {
+      await copyTextToClipboard(remedialWaPreview);
+      setCopiedRemidiWa(true);
+      setTimeout(() => setCopiedRemidiWa(false), 2500);
+      toast({
+        title: "Daftar remidi tersalin untuk WhatsApp!",
+        description: "Hanya nama siswa yang disalin (tanpa nilai). Tinggal paste ke grup WA kelas.",
+      });
+    } catch {
+      toast({
+        title: "Gagal menyalin",
+        description: "Browser memblokir akses clipboard. Coba lagi ya.",
+        variant: "destructive",
+      });
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex items-start justify-between flex-wrap gap-4">
@@ -247,6 +328,16 @@ export default function NilaiAsli() {
         </div>
         {showTable && students.length > 0 && (
           <div className="flex flex-wrap gap-2">
+            {hasStsOrSas && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleOpenRemidiModal}
+                className="gap-1.5 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+              >
+                <MessageSquare className="h-4 w-4" /> Salin WA Remidi
+              </Button>
+            )}
             <Button variant="outline" size="sm" onClick={() => handleExport("excel")} className="gap-1.5">
               <FileSpreadsheet className="h-4 w-4" /> Excel
             </Button>
@@ -428,6 +519,140 @@ export default function NilaiAsli() {
                 </tfoot>
               )}
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Filter Batas Nilai & Preview Pesan WA Remidi (STS & SAS) */}
+      {remidiModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setRemidiModalOpen(false)}
+        >
+          <div
+            className="bg-card border rounded-xl shadow-xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-5 h-5 text-emerald-600" />
+                <h3 className="text-base font-bold">Salin WA Remidi (STS & SAS)</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRemidiModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              {/* Filter Batas Nilai Bebas */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Filter Batas Nilai (Nilai Asli di bawah &lt;)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={remidiThreshold}
+                    onChange={(e) => setRemidiThreshold(e.target.value)}
+                    className="w-20 px-2.5 py-1.5 rounded-lg border bg-background text-sm font-bold text-center"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {Array.from(new Set([defaultKkm, 70, 75, 80, 85]))
+                      .sort((a, b) => a - b)
+                      .map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setRemidiThreshold(String(preset))}
+                          className={cn(
+                            "px-2.5 py-1 rounded-full text-xs font-medium border transition-colors",
+                            parsedThreshold === preset
+                              ? "bg-amber-600 text-white border-amber-600"
+                              : "bg-muted/50 text-muted-foreground border-border hover:bg-muted"
+                          )}
+                        >
+                          {preset === defaultKkm ? `KKM (${preset})` : `< ${preset}`}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Anda bebas mengubah batas nilai di atas — tidak harus mengikuti KKM.
+                </p>
+              </div>
+
+              {/* Filter Jenis Penilaian */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Pilih Jenis Penilaian
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      { value: "BOTH", label: `Semua (STS: ${remedialData.sts.length}, SAS: ${remedialData.sas.length})` },
+                      { value: "STS", label: `STS saja (${remedialData.sts.length})` },
+                      { value: "SAS", label: `SAS saja (${remedialData.sas.length})` },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setRemidiJenis(opt.value)}
+                      className={cn(
+                        "px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors",
+                        remidiJenis === opt.value
+                          ? "bg-primary/10 text-primary border-primary/40"
+                          : "bg-background text-muted-foreground border-border hover:bg-muted/50"
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Preview Pesan WhatsApp (Nama Saja, Tanpa Nilai) */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                    Preview Pesan WhatsApp (Tanpa Nilai)
+                  </span>
+                  <span className="text-xs font-semibold text-emerald-600">
+                    {remedialTotalCount} siswa terjaring
+                  </span>
+                </div>
+                {remedialTotalCount === 0 ? (
+                  <div className="p-4 rounded-lg border bg-muted/30 text-center text-xs text-muted-foreground">
+                    Tidak ada siswa dengan nilai asli di bawah <strong>{parsedThreshold}</strong> pada pilihan ini.
+                  </div>
+                ) : (
+                  <pre className="p-3.5 rounded-lg border bg-muted/40 text-xs font-sans whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto text-foreground">
+                    {remedialWaPreview}
+                  </pre>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t bg-muted/20 flex items-center justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setRemidiModalOpen(false)}>
+                Tutup
+              </Button>
+              <Button
+                size="sm"
+                onClick={handleCopyRemedialWa}
+                disabled={remedialTotalCount === 0}
+                className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                {copiedRemidiWa ? <Check className="h-4 w-4" /> : <MessageSquare className="h-4 w-4" />}
+                {copiedRemidiWa ? "Tersalin!" : "Salin ke WhatsApp"}
+              </Button>
+            </div>
           </div>
         </div>
       )}
