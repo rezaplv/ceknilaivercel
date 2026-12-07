@@ -401,18 +401,6 @@ export default function Tagihan() {
             </Button>
           </div>
         )}
-        {activeTab === "remidi" && showResult && remedialMergedRows.length > 0 && (
-          <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-            <Button
-              size="sm"
-              onClick={handleCopyRemedialWhatsApp}
-              className="gap-1.5 flex-1 sm:flex-initial bg-emerald-600 hover:bg-emerald-700 text-white"
-            >
-              {copiedRemidiWa ? <Check className="h-4 w-4" /> : <MessageSquare className="h-4 w-4" />}
-              {copiedRemidiWa ? "Tersalin!" : "Salin WA Remidi"}
-            </Button>
-          </div>
-        )}
       </div>
 
       {/* Filter */}
