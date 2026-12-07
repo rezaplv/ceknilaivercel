@@ -1,10 +1,12 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useRememberKelasMapel } from "@/hooks/useRememberKelasMapel";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAppSettings } from "@/contexts/AppSettingsContext";
 import { fetchScores, fetchKelasList, fetchMapelList } from "@/lib/api";
 import { supabase } from "@/integrations/supabase/client";
-import { FileSpreadsheet, FileText, FileDown } from "lucide-react";
+import { FileSpreadsheet, FileText, FileDown, Search, X } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
 import { exportNilaiAsliToExcel, exportNilaiAsliToPDF, exportNilaiAsliToWord, type ExportNilaiAsliData } from "@/lib/exportNilaiAsli";
@@ -27,6 +29,7 @@ export default function NilaiAsli() {
   const [kelas, setKelas] = useState("");
   const [mapel, setMapel] = useState("");
   const [view, setView] = useState("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
   const [allScores, setAllScores] = useState<any[]>([]);
   const [kelasList, setKelasList] = useState<{ id: string; nama: string }[]>([]);
   const [mapelList, setMapelList] = useState<{ id: string; nama: string }[]>([]);
@@ -90,10 +93,93 @@ export default function NilaiAsli() {
     [allScores]
   );
 
-  if (!user || user.role === "SISWA") return null;
+  const kelasOptions = useMemo(
+    () => (user?.role === "GURU" && user.kelas?.length ? kelasList.filter(k => user.kelas!.includes(k.nama)) : kelasList),
+    [user, kelasList]
+  );
+  const mapelOptions = useMemo(
+    () => (user?.role === "GURU" && user.mapel?.length ? mapelList.filter(m => user.mapel!.includes(m.nama)) : mapelList),
+    [user, mapelList]
+  );
 
-  const kelasOptions = user.role === "GURU" && user.kelas?.length ? kelasList.filter(k => user.kelas!.includes(k.nama)) : kelasList;
-  const mapelOptions = user.role === "GURU" && user.mapel?.length ? mapelList.filter(m => user.mapel!.includes(m.nama)) : mapelList;
+  const { handleKelasChange, handleMapelChange } = useRememberKelasMapel({
+    kelas,
+    mapel,
+    setKelas,
+    setMapel,
+    kelasOptions,
+    mapelOptions,
+  });
+
+  const filteredStudents = useMemo(() => {
+    if (!searchQuery.trim()) return students;
+    const q = searchQuery.toLowerCase().trim();
+    return students.filter((s) => s.nama.toLowerCase().includes(q));
+  }, [students, searchQuery]);
+
+  // Statistik kelas (Rata-rata, Tertinggi, Terendah) menggunakan nilai asli
+  const classStats = useMemo(() => {
+    const getOrig = (entry: any) => {
+      if (!entry) return null;
+      if (entry.nilai_asli !== null && entry.nilai_asli !== undefined) return Number(entry.nilai_asli);
+      return Number(entry.nilai);
+    };
+    const summarize = (vals: (number | null)[]) => {
+      const valid = vals.filter((v): v is number => v !== null && !isNaN(v) && v >= 0);
+      if (valid.length === 0) return { avg: "-", max: "-", min: "-" };
+      const sum = valid.reduce((a, b) => a + b, 0);
+      return {
+        avg: (sum / valid.length).toFixed(1),
+        max: String(Math.round(Math.max(...valid) * 10) / 10),
+        min: String(Math.round(Math.min(...valid) * 10) / 10),
+      };
+    };
+    const getVal = (studentId: string, jenis: string, namaPenilaian?: string) => {
+      const entry = allScores.find(
+        (s: any) => s.student_id === studentId && s.jenis === jenis && (namaPenilaian ? s.nama_penilaian === namaPenilaian : true)
+      );
+      if (!entry || entry.nilai_type !== "angka") return null;
+      const n = getOrig(entry);
+      return n !== null && n >= 0 ? n : null;
+    };
+    const avgArr = (nums: number[]) => (nums.length > 0 ? nums.reduce((a, b) => a + b, 0) / nums.length : null);
+
+    const perStudent = filteredStudents.map((st) => {
+      const fNums = allScores
+        .filter((s: any) => s.student_id === st.id && s.jenis === "FORMATIF" && s.nilai_type === "angka")
+        .map((s: any) => Math.max(0, getOrig(s) ?? 0));
+      const sNums = allScores
+        .filter((s: any) => s.student_id === st.id && s.jenis === "SUMATIF" && s.nilai_type === "angka")
+        .map((s: any) => Math.max(0, getOrig(s) ?? 0));
+      const aF = avgArr(fNums);
+      const aS = avgArr(sNums);
+      const stVal = getVal(st.id, "STS");
+      const saVal = getVal(st.id, "SAS");
+      const naVal = Number(calcNA(aF, aS, stVal, saVal));
+      return { avgF: aF, avgS: aS, sts: stVal, sas: saVal, na: naVal };
+    });
+
+    const formatif: Record<string, { avg: string; max: string; min: string }> = {};
+    formatifNames.forEach((n) => {
+      formatif[n] = summarize(filteredStudents.map((st) => getVal(st.id, "FORMATIF", n)));
+    });
+    const sumatif: Record<string, { avg: string; max: string; min: string }> = {};
+    sumatifNames.forEach((n) => {
+      sumatif[n] = summarize(filteredStudents.map((st) => getVal(st.id, "SUMATIF", n)));
+    });
+
+    return {
+      formatif,
+      avgF: summarize(perStudent.map((p) => p.avgF)),
+      sumatif,
+      avgS: summarize(perStudent.map((p) => p.avgS)),
+      sts: summarize(perStudent.map((p) => p.sts)),
+      sas: summarize(perStudent.map((p) => p.sas)),
+      na: summarize(perStudent.map((p) => p.na)),
+    };
+  }, [filteredStudents, allScores, formatifNames, sumatifNames]);
+
+  if (!user || user.role === "SISWA") return null;
 
   // Get the ORIGINAL value (nilai_asli if exists, otherwise nilai)
   const getOriginalNilai = (entry: any) => {
@@ -178,14 +264,14 @@ export default function NilaiAsli() {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-semibold text-muted-foreground mb-1.5 uppercase tracking-wider">Kelas</label>
-            <select value={kelas} onChange={(e) => setKelas(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
+            <select value={kelas} onChange={(e) => handleKelasChange(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
               <option value="">Pilih Kelas</option>
               {kelasOptions.map((k) => <option key={k.id} value={k.nama}>{k.nama}</option>)}
             </select>
           </div>
           <div>
             <label className="block text-xs font-semibold text-muted-foreground mb-1.5 uppercase tracking-wider">Mata Pelajaran</label>
-            <select value={mapel} onChange={(e) => setMapel(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
+            <select value={mapel} onChange={(e) => handleMapelChange(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
               <option value="">Pilih Mapel</option>
               {mapelOptions.map((m) => <option key={m.id} value={m.nama}>{m.nama}</option>)}
             </select>
@@ -201,6 +287,32 @@ export default function NilaiAsli() {
 
       {showTable && (
         <div className="bg-card border rounded-xl overflow-hidden">
+          {students.length > 0 && (
+            <div className="px-4 py-3 border-b bg-muted/20 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <p className="text-xs text-muted-foreground">
+                Menampilkan <strong className="text-foreground">{filteredStudents.length}</strong> dari {students.length} siswa
+              </p>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari nama siswa..."
+                  className="w-full pl-9 pr-8 py-1.5 rounded-lg border bg-background text-sm"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-sm border-collapse">
               <thead>
@@ -229,7 +341,7 @@ export default function NilaiAsli() {
                 </tr>
               </thead>
               <tbody>
-                {students.map((st, i) => {
+                {filteredStudents.map((st, i) => {
                   // Use original values for all calculations
                   const fScores = getScoresFor(st.id, "FORMATIF");
                   const sScores = getScoresFor(st.id, "SUMATIF");
@@ -268,7 +380,53 @@ export default function NilaiAsli() {
                 {students.length === 0 && (
                   <tr><td colSpan={20} className="py-8 text-center text-muted-foreground">Belum ada data nilai untuk kelas dan mapel ini</td></tr>
                 )}
+                {students.length > 0 && filteredStudents.length === 0 && searchQuery && (
+                  <tr><td colSpan={20} className="py-8 text-center text-muted-foreground">Tidak ada siswa dengan nama "{searchQuery}"</td></tr>
+                )}
               </tbody>
+              {filteredStudents.length > 0 && (
+                <tfoot className="border-t-2 border-border bg-muted/40 text-xs">
+                  {(
+                    [
+                      { key: "avg", label: "Rata-rata Kelas", tone: "text-blue-700 dark:text-blue-300 font-bold" },
+                      { key: "max", label: "Nilai Tertinggi", tone: "text-emerald-700 dark:text-emerald-300 font-semibold" },
+                      { key: "min", label: "Nilai Terendah", tone: "text-rose-700 dark:text-rose-300 font-semibold" },
+                    ] as const
+                  ).map((statRow) => (
+                    <tr key={statRow.key} className="border-t">
+                      <td className="py-2.5 px-4 sticky left-0 z-10 bg-muted/80" />
+                      <td className={cn("py-2.5 px-4 sticky left-[48px] z-10 bg-muted/80 after:content-[''] after:absolute after:right-0 after:top-0 after:bottom-0 after:w-px after:bg-border", statRow.tone)}>
+                        {statRow.label}
+                      </td>
+                      {(view === "ALL" || view === "FORMATIF") && formatifNames.map((name) => (
+                        <td key={`st-f-${statRow.key}-${name}`} className={cn("py-2.5 px-4 text-center", statRow.tone)}>
+                          {classStats.formatif[name]?.[statRow.key] ?? "-"}
+                        </td>
+                      ))}
+                      {(view === "ALL" || view === "FORMATIF") && formatifNames.length >= 1 && (
+                        <td className={cn("py-2.5 px-4 text-center", statRow.tone)}>{classStats.avgF[statRow.key]}</td>
+                      )}
+                      {(view === "ALL" || view === "SUMATIF") && sumatifNames.map((name) => (
+                        <td key={`st-s-${statRow.key}-${name}`} className={cn("py-2.5 px-4 text-center", statRow.tone)}>
+                          {classStats.sumatif[name]?.[statRow.key] ?? "-"}
+                        </td>
+                      ))}
+                      {(view === "ALL" || view === "SUMATIF") && sumatifNames.length >= 1 && (
+                        <td className={cn("py-2.5 px-4 text-center", statRow.tone)}>{classStats.avgS[statRow.key]}</td>
+                      )}
+                      {(view === "ALL" || view === "STS") && (
+                        <td className={cn("py-2.5 px-4 text-center", statRow.tone)}>{classStats.sts[statRow.key]}</td>
+                      )}
+                      {(view === "ALL" || view === "SAS") && (
+                        <td className={cn("py-2.5 px-4 text-center", statRow.tone)}>{classStats.sas[statRow.key]}</td>
+                      )}
+                      {view === "ALL" && (
+                        <td className={cn("py-2.5 px-4 text-center", statRow.tone)}>{classStats.na[statRow.key]}</td>
+                      )}
+                    </tr>
+                  ))}
+                </tfoot>
+              )}
             </table>
           </div>
         </div>

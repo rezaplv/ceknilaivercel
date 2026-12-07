@@ -48,6 +48,41 @@ function formatTanggalCetak(): string {
   return `${dd}/${mm}/${yyyy}`;
 }
 
+function formatTanggalIndonesia(): string {
+  const bulan = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+  ];
+  const now = new Date();
+  return `${now.getDate()} ${bulan[now.getMonth()]} ${now.getFullYear()}`;
+}
+
+function buildSummaryRows(rows: (string | number)[][], totalCols: number): (string | number)[][] {
+  if (rows.length === 0) return [];
+  const avgRow: (string | number)[] = ["", "RATA-RATA KELAS"];
+  const maxRow: (string | number)[] = ["", "NILAI TERTINGGI"];
+  const minRow: (string | number)[] = ["", "NILAI TERENDAH"];
+
+  for (let c = 2; c < totalCols; c++) {
+    const nums: number[] = [];
+    for (const r of rows) {
+      const v = r[c];
+      if (typeof v === "number" && !isNaN(v) && v >= 0) nums.push(v);
+    }
+    if (nums.length === 0) {
+      avgRow.push("-");
+      maxRow.push("-");
+      minRow.push("-");
+    } else {
+      const sum = nums.reduce((a, b) => a + b, 0);
+      avgRow.push(Math.round((sum / nums.length) * 10) / 10);
+      maxRow.push(Math.round(Math.max(...nums) * 10) / 10);
+      minRow.push(Math.round(Math.min(...nums) * 10) / 10);
+    }
+  }
+  return [avgRow, maxRow, minRow];
+}
+
 function getOriginalNilai(entry: any): number | null {
   if (!entry) return null;
   if (entry.nilai_asli !== null && entry.nilai_asli !== undefined) return Number(entry.nilai_asli);
@@ -267,6 +302,12 @@ export function exportNilaiAsliToExcel(data: ExportNilaiAsliData) {
 
   rows.forEach(r => wsData.push(r.map(v => (v === "" ? "-" : v))));
 
+  const summaryRows = buildSummaryRows(rows, totalCols);
+  if (summaryRows.length > 0) {
+    wsData.push([]);
+    summaryRows.forEach(sr => wsData.push(sr));
+  }
+
   const ws = XLSX.utils.aoa_to_sheet(wsData);
   ws["!merges"] = merges;
 
@@ -378,10 +419,17 @@ export function exportNilaiAsliToPDF(data: ExportNilaiAsliData) {
     columnStyles[c] = { cellWidth: scoreColW, halign: "center" };
   }
 
+  const summaryRows = buildSummaryRows(rows, totalCols);
+  const bodyRows = [
+    ...rows.map(r => r.map(v => (v === "" ? "-" : v))),
+    ...summaryRows,
+  ];
+  const summaryStartIdx = rows.length;
+
   autoTable(doc, {
     startY: 39,
     head: headRows,
-    body: rows.map(r => r.map(v => (v === "" ? "-" : v))),
+    body: bodyRows,
     styles: {
       fontSize,
       cellPadding: cellPad,
@@ -403,11 +451,36 @@ export function exportNilaiAsliToPDF(data: ExportNilaiAsliData) {
     alternateRowStyles: {
       fillColor: [248, 250, 252],
     },
+    didParseCell: (hookData: any) => {
+      if (hookData.section === "body" && hookData.row.index >= summaryStartIdx) {
+        hookData.cell.styles.fontStyle = "bold";
+        hookData.cell.styles.fillColor = hookData.row.index === summaryStartIdx ? [226, 232, 240] : [241, 245, 249];
+      }
+    },
     columnStyles,
     margin: { left: marginX, right: marginX, bottom: 14 },
     showHead: "everyPage",
     theme: "grid",
   });
+
+  // Blok tanda tangan Guru Mata Pelajaran siap cetak
+  const finalY = (doc as any).lastAutoTable?.finalY ?? 60;
+  let sigY = finalY + 10;
+  if (sigY + 32 > pageHeight - 12) {
+    doc.addPage();
+    sigY = 20;
+  }
+  const sigX = pageWidth - marginX - 66;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`..................., ${formatTanggalIndonesia()}`, sigX, sigY);
+  doc.text("Guru Mata Pelajaran,", sigX, sigY + 5);
+  doc.setFont("helvetica", "bold");
+  doc.text(guru || "........................................", sigX, sigY + 23);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.text("NIP. ...................................", sigX, sigY + 28);
 
   const totalPages = doc.getNumberOfPages();
   const tanggal = formatTanggalCetak();
@@ -600,10 +673,35 @@ export async function exportNilaiAsliToWord(data: ExportNilaiAsliData) {
       })
   );
 
+  const summaryRows = buildSummaryRows(rows, totalCols);
+  const docxSummaryRows = summaryRows.map(
+    (sr, si) =>
+      new DocxTableRow({
+        cantSplit: true,
+        children: sr.map((v, ci) =>
+          new DocxTableCell({
+            width: { size: colWidths[ci] || scoreW, type: WidthType.DXA },
+            verticalAlign: VerticalAlign.CENTER,
+            shading: { fill: si === 0 ? "E2E8F0" : "F1F5F9", type: ShadingType.CLEAR, color: "auto" },
+            borders: cellBorder,
+            margins: cellMargins,
+            children: [
+              new Paragraph({
+                alignment: ci === 1 ? AlignmentType.LEFT : AlignmentType.CENTER,
+                spacing: { before: 0, after: 0 },
+                children: [new TextRun({ text: String(v), bold: true, size: fontSize, font: "Arial", color: "0F172A" })],
+              }),
+            ],
+          })
+        ),
+      })
+  );
+
   const tableRows = [
     new DocxTableRow({ tableHeader: true, cantSplit: true, children: headerCells1 }),
     ...(useDoubleHeader ? [new DocxTableRow({ tableHeader: true, cantSplit: true, children: headerCells2 })] : []),
     ...dataRows,
+    ...docxSummaryRows,
   ];
 
   const table = new DocxTable({
@@ -611,6 +709,36 @@ export async function exportNilaiAsliToWord(data: ExportNilaiAsliData) {
     width: { size: usableWidth, type: WidthType.DXA },
     columnWidths: colWidths,
     layout: TableLayoutType.FIXED,
+  });
+
+  const sigRightW = 4200;
+  const sigLeftW = usableWidth - sigRightW;
+  const signatureTable = new DocxTable({
+    width: { size: usableWidth, type: WidthType.DXA },
+    columnWidths: [sigLeftW, sigRightW],
+    layout: TableLayoutType.FIXED,
+    rows: [
+      new DocxTableRow({
+        cantSplit: true,
+        children: [
+          new DocxTableCell({
+            width: { size: sigLeftW, type: WidthType.DXA },
+            borders: noBorder,
+            children: [new Paragraph({ children: [] })],
+          }),
+          new DocxTableCell({
+            width: { size: sigRightW, type: WidthType.DXA },
+            borders: noBorder,
+            children: [
+              new Paragraph({ spacing: { after: 40 }, children: [new TextRun({ text: `..................., ${formatTanggalIndonesia()}`, size: 19, font: "Arial", color: "0F172A" })] }),
+              new Paragraph({ spacing: { after: 680 }, children: [new TextRun({ text: "Guru Mata Pelajaran,", size: 19, font: "Arial", color: "0F172A" })] }),
+              new Paragraph({ spacing: { after: 30 }, children: [new TextRun({ text: guru || "........................................", bold: true, size: 19, font: "Arial", color: "0F172A" })] }),
+              new Paragraph({ spacing: { after: 0 }, children: [new TextRun({ text: "NIP. ...................................", size: 18, font: "Arial", color: "334155" })] }),
+            ],
+          }),
+        ],
+      }),
+    ],
   });
 
   const doc = new Document({
@@ -635,6 +763,8 @@ export async function exportNilaiAsliToWord(data: ExportNilaiAsliData) {
           infoTable,
           new Paragraph({ spacing: { after: 140 }, children: [] }),
           table,
+          new Paragraph({ spacing: { after: 260 }, children: [] }),
+          signatureTable,
         ],
       },
     ],

@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useRememberKelasMapel } from "@/hooks/useRememberKelasMapel";
 import { useAuth } from "@/contexts/AuthContext";
-import { ClipboardEdit, Upload, Table2, Download, CheckCircle2, FileSpreadsheet, Lightbulb } from "lucide-react";
+import { ClipboardEdit, Upload, Table2, Download, CheckCircle2, FileSpreadsheet, Lightbulb, Zap, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fetchKelasList, fetchMapelList, fetchStudentsByKelas, insertScores } from "@/lib/api";
 import { supabase } from "@/integrations/supabase/client";
@@ -29,6 +30,7 @@ export default function InputNilai() {
   const [kkm, setKkm] = useState("75");
   const [autoKkm, setAutoKkm] = useState<boolean | null>(null);
   const [scores, setScores] = useState<Record<string, string>>({});
+  const [quickFillValue, setQuickFillValue] = useState("");
   const [visible, setVisible] = useState<Record<string, boolean>>({});
   const [batchText, setBatchText] = useState("");
   const [csvFile, setCsvFile] = useState<File | null>(null);
@@ -128,10 +130,74 @@ export default function InputNilai() {
     [students]
   );
 
-  if (!user || user.role === "SISWA") return null;
+  const kelasOptions = useMemo(
+    () => (user?.role === "GURU" && user.kelas?.length ? kelasList.filter(k => user.kelas!.includes(k.nama)) : kelasList),
+    [user, kelasList]
+  );
+  const mapelOptions = useMemo(
+    () => (user?.role === "GURU" && user.mapel?.length ? mapelList.filter(m => user.mapel!.includes(m.nama)) : mapelList),
+    [user, mapelList]
+  );
 
-  const kelasOptions = user.role === "GURU" && user.kelas?.length ? kelasList.filter(k => user.kelas!.includes(k.nama)) : kelasList;
-  const mapelOptions = user.role === "GURU" && user.mapel?.length ? mapelList.filter(m => user.mapel!.includes(m.nama)) : mapelList;
+  const { handleKelasChange, handleMapelChange } = useRememberKelasMapel({
+    kelas,
+    mapel,
+    setKelas,
+    setMapel,
+    kelasOptions,
+    mapelOptions,
+  });
+
+  // Statistik live progres pengisian nilai di form Input Nilai
+  const liveStats = useMemo(() => {
+    const validNums: number[] = [];
+    let filledCount = 0;
+    for (const s of students) {
+      const raw = (scores[s.user_id] || "").trim();
+      if (raw !== "") {
+        filledCount++;
+        const n = parseFloat(raw.replace(",", "."));
+        if (!isNaN(n) && n >= 0 && n <= 100 && Number.isInteger(n)) {
+          validNums.push(n);
+        }
+      }
+    }
+    const avgVal = validNums.length > 0 ? validNums.reduce((a, b) => a + b, 0) / validNums.length : null;
+    return {
+      filledCount,
+      emptyCount: Math.max(0, students.length - filledCount),
+      avgVal,
+    };
+  }, [students, scores]);
+
+  const handleQuickFillEmpty = () => {
+    const raw = quickFillValue.trim();
+    if (!raw) {
+      toast({ title: "Isi nilai terlebih dahulu", description: "Masukkan angka bulat 0–100 untuk mengisi siswa yang masih kosong.", variant: "destructive" });
+      return;
+    }
+    const parsed = parseFloat(raw.replace(",", "."));
+    if (isNaN(parsed) || parsed < 0 || parsed > 100 || !Number.isInteger(parsed)) {
+      toast({ title: "Nilai tidak valid", description: "Gunakan angka bulat antara 0 sampai 100 (contoh: 85).", variant: "destructive" });
+      return;
+    }
+    let count = 0;
+    const next = { ...scores };
+    students.forEach(s => {
+      if (!(next[s.user_id] || "").trim()) {
+        next[s.user_id] = String(parsed);
+        count++;
+      }
+    });
+    if (count === 0) {
+      toast({ title: "Semua sudah terisi", description: "Tidak ada siswa yang nilainya kosong." });
+      return;
+    }
+    setScores(next);
+    toast({ title: "Berhasil diisi cepat", description: `${count} siswa yang kosong diisi dengan nilai ${parsed}.` });
+  };
+
+  if (!user || user.role === "SISWA") return null;
 
   const showNamaPenilaian = jenis === "FORMATIF" || jenis === "SUMATIF";
   const isDuplicateName = showNamaPenilaian && !!namaPenilaian.trim() && existingNames.some(n => n.toLowerCase().trim() === namaPenilaian.toLowerCase().trim());
@@ -365,14 +431,14 @@ export default function InputNilai() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
             <label className="block text-xs font-semibold text-muted-foreground mb-1.5 uppercase tracking-wider">Kelas</label>
-            <select value={kelas} onChange={(e) => setKelas(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
+            <select value={kelas} onChange={(e) => handleKelasChange(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
               <option value="">Pilih Kelas</option>
               {kelasOptions.map((k) => <option key={k.id} value={k.nama}>{k.nama}</option>)}
             </select>
           </div>
           <div>
             <label className="block text-xs font-semibold text-muted-foreground mb-1.5 uppercase tracking-wider">Mata Pelajaran</label>
-            <select value={mapel} onChange={(e) => setMapel(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
+            <select value={mapel} onChange={(e) => handleMapelChange(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
               <option value="">Pilih Mapel</option>
               {mapelOptions.map((m) => <option key={m.id} value={m.nama}>{m.nama}</option>)}
             </select>
@@ -486,6 +552,66 @@ export default function InputNilai() {
 
       {mode === "manual" && kelas && mapel && jenis && (
         <div className="bg-card border rounded-xl overflow-hidden">
+          {students.length > 0 && (
+            <div className="px-4 py-3 border-b bg-muted/30 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              {/* Counter progres live */}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className={cn(
+                  "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold border",
+                  liveStats.filledCount === students.length
+                    ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                    : "bg-primary/10 text-primary border-primary/20"
+                )}>
+                  Terisi: {liveStats.filledCount} / {students.length} siswa
+                </span>
+                {liveStats.emptyCount > 0 && (
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-full font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                    Belum diisi: {liveStats.emptyCount}
+                  </span>
+                )}
+                {liveStats.avgVal !== null && (
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-full font-medium bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/30">
+                    Rata-rata: {liveStats.avgVal.toFixed(1)}
+                  </span>
+                )}
+              </div>
+
+              {/* Isi cepat nilai seragam */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={quickFillValue}
+                    onChange={(e) => setQuickFillValue(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); handleQuickFillEmpty(); } }}
+                    placeholder="Nilai (0-100)"
+                    className="w-28 px-2.5 py-1.5 rounded-lg border bg-background text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleQuickFillEmpty}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary/30 bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 transition-colors"
+                    title="Mengisi hanya kolom siswa yang masih kosong"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    Isi Kosong Sekaligus
+                  </button>
+                </div>
+                {liveStats.filledCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setScores({})}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs text-muted-foreground hover:text-destructive hover:border-destructive/40 transition-colors"
+                    title="Kosongkan semua nilai yang baru diketik"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
@@ -561,7 +687,12 @@ export default function InputNilai() {
               </tbody>
             </table>
           </div>
-          <div className="p-4 border-t flex justify-end">
+          <div className="p-4 border-t flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-muted-foreground">
+              {students.length > 0 ? (
+                <>Progres pengisian: <strong className="text-foreground">{liveStats.filledCount} / {students.length}</strong> siswa{liveStats.avgVal !== null ? <> • Rata-rata sementara: <strong className="text-foreground">{liveStats.avgVal.toFixed(1)}</strong></> : ""}</>
+              ) : null}
+            </p>
             <button onClick={requestSave} disabled={saving} className="px-6 py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:brightness-110 transition-all shadow-md disabled:opacity-50">
               {saving ? "Menyimpan..." : "Simpan Nilai"}
             </button>

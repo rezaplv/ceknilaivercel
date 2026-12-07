@@ -53,6 +53,15 @@ function formatTanggalCetak(): string {
   return `${dd}/${mm}/${yyyy}`;
 }
 
+function formatTanggalIndonesia(): string {
+  const bulan = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+  ];
+  const now = new Date();
+  return `${now.getDate()} ${bulan[now.getMonth()]} ${now.getFullYear()}`;
+}
+
 // ============ EXCEL ============
 export function exportTagihanToExcel(d: TagihanExportData) {
   const cols = ["NO", "NAMA SISWA", ...JENIS_LIST, "TOTAL"];
@@ -194,6 +203,25 @@ export function exportTagihanToPDF(d: TagihanExportData) {
     showHead: "everyPage",
     theme: "grid",
   });
+
+  // Blok tanda tangan Guru Mata Pelajaran siap cetak
+  const finalY = (doc as any).lastAutoTable?.finalY ?? 60;
+  let sigY = finalY + 10;
+  if (sigY + 32 > pageHeight - 12) {
+    doc.addPage();
+    sigY = 20;
+  }
+  const sigX = pageWidth - marginX - 66;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`..................., ${formatTanggalIndonesia()}`, sigX, sigY);
+  doc.text("Guru Mata Pelajaran,", sigX, sigY + 5);
+  doc.setFont("helvetica", "bold");
+  doc.text(d.guru || "........................................", sigX, sigY + 23);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.text("NIP. ...................................", sigX, sigY + 28);
 
   const totalPages = doc.getNumberOfPages();
   const tanggal = formatTanggalCetak();
@@ -337,6 +365,36 @@ export async function exportTagihanToWord(d: TagihanExportData) {
     rows: [headerRow, ...dataRows],
   });
 
+  const sigRightW = 4200;
+  const sigLeftW = usableWidth - sigRightW;
+  const signatureTable = new DocxTable({
+    width: { size: usableWidth, type: WidthType.DXA },
+    columnWidths: [sigLeftW, sigRightW],
+    layout: TableLayoutType.FIXED,
+    rows: [
+      new DocxTableRow({
+        cantSplit: true,
+        children: [
+          new DocxTableCell({
+            width: { size: sigLeftW, type: WidthType.DXA },
+            borders: noBorder,
+            children: [new Paragraph({ children: [] })],
+          }),
+          new DocxTableCell({
+            width: { size: sigRightW, type: WidthType.DXA },
+            borders: noBorder,
+            children: [
+              new Paragraph({ spacing: { after: 40 }, children: [new TextRun({ text: `..................., ${formatTanggalIndonesia()}`, size: 19, font: "Arial", color: "0F172A" })] }),
+              new Paragraph({ spacing: { after: 680 }, children: [new TextRun({ text: "Guru Mata Pelajaran,", size: 19, font: "Arial", color: "0F172A" })] }),
+              new Paragraph({ spacing: { after: 30 }, children: [new TextRun({ text: d.guru || "........................................", bold: true, size: 19, font: "Arial", color: "0F172A" })] }),
+              new Paragraph({ spacing: { after: 0 }, children: [new TextRun({ text: "NIP. ...................................", size: 18, font: "Arial", color: "334155" })] }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+
   const doc = new Document({
     sections: [
       {
@@ -359,6 +417,8 @@ export async function exportTagihanToWord(d: TagihanExportData) {
           infoTable,
           new Paragraph({ spacing: { after: 140 }, children: [] }),
           table,
+          new Paragraph({ spacing: { after: 260 }, children: [] }),
+          signatureTable,
         ],
       },
     ],

@@ -1,14 +1,17 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useRememberKelasMapel } from "@/hooks/useRememberKelasMapel";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAppSettings } from "@/contexts/AppSettingsContext";
 import { fetchScores, fetchKelasList, fetchMapelList, fetchStudentsByKelas } from "@/lib/api";
 import { supabase } from "@/integrations/supabase/client";
-import { AlertCircle, ClipboardList, CheckCircle2, Loader2, FileSpreadsheet, FileText, FileDown } from "lucide-react";
+import { AlertCircle, ClipboardList, CheckCircle2, Loader2, FileSpreadsheet, FileText, FileDown, MessageSquare, Check, Search, X, ExternalLink } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
 import { exportTagihanToExcel, exportTagihanToPDF, exportTagihanToWord, type TagihanExportData } from "@/lib/exportTagihan";
+import { getJenisLabel } from "@/lib/jenisLabels";
 
 type Jenis = "FORMATIF" | "SUMATIF" | "STS" | "SAS";
 
@@ -30,10 +33,13 @@ const JENIS_COLOR: Record<Jenis, string> = {
 
 export default function Tagihan() {
   usePageTitle("Tagihan Nilai");
+  const navigate = useNavigate();
   const { user } = useAuth();
   const { semester, tahunAjaran } = useAppSettings();
   const [kelas, setKelas] = useState("");
   const [mapel, setMapel] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [copiedWa, setCopiedWa] = useState(false);
   const [kelasList, setKelasList] = useState<{ id: string; nama: string }[]>([]);
   const [mapelList, setMapelList] = useState<{ id: string; nama: string }[]>([]);
   const [students, setStudents] = useState<{ user_id: string; nama_lengkap: string }[]>([]);
@@ -139,10 +145,97 @@ export default function Tagihan() {
     return result.sort((a, b) => b.total - a.total || a.nama.localeCompare(b.nama));
   }, [students, allScores, penilaianNames]);
 
+  const kelasOptions = useMemo(
+    () => (user?.role === "GURU" && user.kelas?.length ? kelasList.filter((k) => user.kelas!.includes(k.nama)) : kelasList),
+    [user, kelasList]
+  );
+  const mapelOptions = useMemo(
+    () => (user?.role === "GURU" && user.mapel?.length ? mapelList.filter((m) => user.mapel!.includes(m.nama)) : mapelList),
+    [user, mapelList]
+  );
+
+  const { handleKelasChange, handleMapelChange } = useRememberKelasMapel({
+    kelas,
+    mapel,
+    setKelas,
+    setMapel,
+    kelasOptions,
+    mapelOptions,
+  });
+
+  const filteredRows = useMemo(() => {
+    if (!searchQuery.trim()) return rows;
+    const q = searchQuery.toLowerCase().trim();
+    return rows.filter((r) => r.nama.toLowerCase().includes(q));
+  }, [rows, searchQuery]);
+
   if (!user || user.role === "SISWA") return null;
 
-  const kelasOptions = user.role === "GURU" && user.kelas?.length ? kelasList.filter((k) => user.kelas!.includes(k.nama)) : kelasList;
-  const mapelOptions = user.role === "GURU" && user.mapel?.length ? mapelList.filter((m) => user.mapel!.includes(m.nama)) : mapelList;
+  const handleJumpToRekap = (studentId: string, jenis: Jenis, assessmentName: string) => {
+    const params = new URLSearchParams({
+      kelas,
+      mapel,
+      view: jenis,
+      penilaian: assessmentName,
+      student: studentId,
+    });
+    navigate(`/rekap-nilai?${params.toString()}`);
+  };
+
+  const handleCopyWhatsApp = async () => {
+    if (rows.length === 0) return;
+    const guruName = user.nama_lengkap || user.username || "-";
+    const lines: string[] = [
+      `*TAGIHAN NILAI SISWA*`,
+      `Kelas : *${kelas}*`,
+      `Mapel : *${mapel}*`,
+      `Semester : ${semester} (${tahunAjaran})`,
+      `Guru : ${guruName}`,
+      `Ringkasan : ${rows.length} dari ${students.length} siswa belum lengkap`,
+      ``,
+      `*Daftar Siswa:*`,
+    ];
+
+    rows.forEach((r, idx) => {
+      lines.push(`${idx + 1}. *${r.nama}* (${r.total} tagihan)`);
+      JENIS_LIST.forEach((j) => {
+        if (r.missing[j].length > 0) {
+          lines.push(`   • ${getJenisLabel(j)}: ${r.missing[j].join(", ")}`);
+        }
+      });
+    });
+
+    lines.push(``);
+    lines.push(`Mohon segera menghubungi guru mata pelajaran untuk melengkapi nilai susulan. Terima kasih.`);
+
+    const text = lines.join("\n");
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopiedWa(true);
+      setTimeout(() => setCopiedWa(false), 2500);
+      toast({
+        title: "Teks WhatsApp tersalin!",
+        description: "Tinggal paste (tempel) langsung ke grup WhatsApp kelas atau wali kelas.",
+      });
+    } catch {
+      toast({
+        title: "Gagal menyalin",
+        description: "Browser memblokir akses clipboard. Coba lagi atau gunakan export PDF/Word.",
+        variant: "destructive",
+      });
+    }
+  };
 
   const showResult = kelas && mapel;
   const hasAnyPenilaian =
@@ -191,6 +284,15 @@ export default function Tagihan() {
         </div>
         {canExport && (
           <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleCopyWhatsApp}
+              className="gap-1.5 flex-1 sm:flex-initial border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+            >
+              {copiedWa ? <Check className="h-4 w-4" /> : <MessageSquare className="h-4 w-4" />}
+              {copiedWa ? "Tersalin!" : "Salin WA"}
+            </Button>
             <Button variant="outline" size="sm" onClick={() => handleExport("excel")} className="gap-1.5 flex-1 sm:flex-initial">
               <FileSpreadsheet className="h-4 w-4" /> Excel
             </Button>
@@ -209,7 +311,7 @@ export default function Tagihan() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-semibold text-muted-foreground mb-1.5 uppercase tracking-wider">Kelas</label>
-            <select value={kelas} onChange={(e) => setKelas(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
+            <select value={kelas} onChange={(e) => handleKelasChange(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
               <option value="">Pilih Kelas</option>
               {kelasOptions.map((k) => (
                 <option key={k.id} value={k.nama}>{k.nama}</option>
@@ -218,7 +320,7 @@ export default function Tagihan() {
           </div>
           <div>
             <label className="block text-xs font-semibold text-muted-foreground mb-1.5 uppercase tracking-wider">Mata Pelajaran</label>
-            <select value={mapel} onChange={(e) => setMapel(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
+            <select value={mapel} onChange={(e) => handleMapelChange(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border bg-background text-sm">
               <option value="">Pilih Mapel</option>
               {mapelOptions.map((m) => (
                 <option key={m.id} value={m.nama}>{m.nama}</option>
@@ -251,17 +353,38 @@ export default function Tagihan() {
             </div>
           ) : (
             <>
-              {/* Summary chips */}
-              <div className="bg-card border rounded-xl p-4 flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-500" />
-                  <span className="text-sm font-semibold">
-                    {rows.length} siswa memiliki tagihan
+              {/* Summary chips + Pencarian */}
+              <div className="bg-card border rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-500" />
+                    <span className="text-sm font-semibold">
+                      {rows.length} siswa memiliki tagihan
+                    </span>
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    dari {students.length} siswa • klik label tagihan untuk langsung edit nilai
                   </span>
                 </div>
-                <span className="text-xs text-muted-foreground">
-                  dari {students.length} siswa di kelas
-                </span>
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Cari nama siswa..."
+                    className="w-full pl-9 pr-8 py-1.5 rounded-lg border bg-background text-sm"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Desktop table */}
@@ -281,7 +404,7 @@ export default function Tagihan() {
                       </tr>
                     </thead>
                     <tbody>
-                      {rows.map((r, idx) => (
+                      {filteredRows.map((r, idx) => (
                         <tr key={r.user_id} className="border-b last:border-0 hover:bg-muted/30 transition-colors">
                           <td className="py-3 px-4 text-muted-foreground">{idx + 1}</td>
                           <td className="py-3 px-4 font-medium">{r.nama}</td>
@@ -294,9 +417,16 @@ export default function Tagihan() {
                               ) : (
                                 <div className="flex flex-wrap gap-1">
                                   {r.missing[j].map((n) => (
-                                    <Badge key={n} variant="outline" className={`text-[11px] font-normal ${JENIS_COLOR[j]}`}>
-                                      {n}
-                                    </Badge>
+                                    <button
+                                      key={n}
+                                      type="button"
+                                      onClick={() => handleJumpToRekap(r.user_id, j, n)}
+                                      title={`Klik untuk isi nilai ${n} milik ${r.nama} di Rekap Nilai`}
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium hover:brightness-95 transition-all cursor-pointer ${JENIS_COLOR[j]}`}
+                                    >
+                                      <span>{n}</span>
+                                      <ExternalLink className="w-2.5 h-2.5 opacity-70" />
+                                    </button>
                                   ))}
                                 </div>
                               )}
@@ -309,6 +439,13 @@ export default function Tagihan() {
                           </td>
                         </tr>
                       ))}
+                      {filteredRows.length === 0 && searchQuery && (
+                        <tr>
+                          <td colSpan={7} className="py-8 text-center text-muted-foreground text-sm">
+                            Tidak ada siswa dengan nama "{searchQuery}"
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -316,7 +453,7 @@ export default function Tagihan() {
 
               {/* Mobile cards */}
               <div className="md:hidden space-y-3">
-                {rows.map((r, idx) => (
+                {filteredRows.map((r, idx) => (
                   <div key={r.user_id} className="bg-card border rounded-xl p-4 space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -334,11 +471,17 @@ export default function Tagihan() {
                             <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1">
                               {j}
                             </p>
-                            <div className="flex flex-wrap gap-1">
+                            <div className="flex flex-wrap gap-1.5">
                               {r.missing[j].map((n) => (
-                                <Badge key={n} variant="outline" className={`text-[11px] font-normal ${JENIS_COLOR[j]}`}>
-                                  {n}
-                                </Badge>
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() => handleJumpToRekap(r.user_id, j, n)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium active:scale-95 transition-all ${JENIS_COLOR[j]}`}
+                                >
+                                  <span>{n}</span>
+                                  <ExternalLink className="w-2.5 h-2.5 opacity-70" />
+                                </button>
                               ))}
                             </div>
                           </div>
@@ -347,6 +490,11 @@ export default function Tagihan() {
                     </div>
                   </div>
                 ))}
+                {filteredRows.length === 0 && searchQuery && (
+                  <div className="bg-card border rounded-xl p-8 text-center text-muted-foreground text-sm">
+                    Tidak ada siswa dengan nama "{searchQuery}"
+                  </div>
+                )}
               </div>
             </>
           )}
