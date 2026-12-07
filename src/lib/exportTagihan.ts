@@ -1,6 +1,6 @@
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
-import "jspdf-autotable";
+import autoTable from "jspdf-autotable";
 import {
   Document,
   Packer,
@@ -149,7 +149,7 @@ export function exportTagihanToPDF(d: TagihanExportData) {
   doc.text(`: ${d.rows.length} dari ${d.totalSiswa} siswa memiliki tagihan`, rightColonX, 34);
 
   // Total lebar usable A4 landscape = 297 - 20 = 277 mm
-  (doc as any).autoTable({
+  autoTable(doc, {
     startY: 39,
     head: [["NO", "NAMA SISWA", "FORMATIF", "SUMATIF", "STS", "SAS", "TOTAL"]],
     body: d.rows.map((r, i) => [

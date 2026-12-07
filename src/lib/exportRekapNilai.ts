@@ -1,6 +1,6 @@
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
-import "jspdf-autotable";
+import autoTable from "jspdf-autotable";
 import {
   Document,
   Packer,
@@ -378,7 +378,7 @@ export function exportToPDF(data: ExportData) {
     columnStyles[c] = { cellWidth: scoreColW, halign: "center" };
   }
 
-  (doc as any).autoTable({
+  autoTable(doc, {
     startY: 39,
     head: headRows,
     body: rows.map(r => r.map(v => (v === "" ? "-" : v))),
